@@ -1,3 +1,12 @@
+## [0.3.7](https://github.com/prostojs/router/compare/v0.3.6...v0.3.7) (2026-11-26)
+
+
+### Bug Fixes
+
+* silent silences all output; route keys honour case, optional marker and wildcard regex; consistent empty-value matching ([a727a69](https://github.com/prostojs/router/commit/a727a692b3ca52d886d4735a1984bcd148823fac))
+
+
+
 ## [0.3.6](https://github.com/prostojs/router/compare/v0.3.5...v0.3.6) (2026-10-10)
 
 
