@@ -16,7 +16,7 @@ describe('path-parser', () => {
         expect(segments[0].value).toEqual('varName')
         expect(segments[0].type).toEqual(EPathSegmentType.VARIABLE)
         expect((segments[0] as TParsedSegmentParametric).regex).toEqual(
-            '([^\\/]*)',
+            '([^\\/]+)',
         )
     })
 
@@ -48,7 +48,7 @@ describe('path-parser', () => {
         expect(segments.length).toEqual(1)
         expect(segments[0].value).toEqual('*')
         expect(segments[0].type).toEqual(EPathSegmentType.WILDCARD)
-        expect((segments[0] as TParsedSegmentParametric).regex).toEqual('(.*)')
+        expect((segments[0] as TParsedSegmentParametric).regex).toEqual('(.+)')
     })
 
     it('must parse complex path', () => {
@@ -61,7 +61,7 @@ describe('path-parser', () => {
         expect(segments[1].value).toEqual('var1')
         expect(segments[1].type).toEqual(EPathSegmentType.VARIABLE)
         expect((segments[1] as TParsedSegmentParametric).regex).toEqual(
-            '([^\\/]*)',
+            '([^\\/]+)',
         )
 
         expect(segments[2].value).toEqual('/static3/')
@@ -75,7 +75,7 @@ describe('path-parser', () => {
 
         expect(segments[4].value).toEqual('*')
         expect(segments[4].type).toEqual(EPathSegmentType.WILDCARD)
-        expect((segments[4] as TParsedSegmentParametric).regex).toEqual('(.*)')
+        expect((segments[4] as TParsedSegmentParametric).regex).toEqual('(.+)')
     })
 
     it('must parse complex path with multiple Wildcards', () => {
@@ -87,14 +87,14 @@ describe('path-parser', () => {
 
         expect(segments[1].value).toEqual('*')
         expect(segments[1].type).toEqual(EPathSegmentType.WILDCARD)
-        expect((segments[1] as TParsedSegmentParametric).regex).toEqual('(.*)')
+        expect((segments[1] as TParsedSegmentParametric).regex).toEqual('(.+)')
 
         expect(segments[2].value).toEqual('/end/')
         expect(segments[2].type).toEqual(EPathSegmentType.STATIC)
 
         expect(segments[3].value).toEqual('*')
         expect(segments[3].type).toEqual(EPathSegmentType.WILDCARD)
-        expect((segments[3] as TParsedSegmentParametric).regex).toEqual('(.*)')
+        expect((segments[3] as TParsedSegmentParametric).regex).toEqual('(.+)')
     })
 
     it('must throw error if regex is broken', () => {
@@ -159,7 +159,7 @@ describe('path-parser', () => {
         expect(parsePath('/*(x)*')).toEqual([
             { type: 0, value: '/' },
             { type: 3, value: '*', regex: '(x)', name: '*' },
-            { type: 3, value: '*', regex: '(.*)', name: '*' },
+            { type: 3, value: '*', regex: '(.+)', name: '*' },
         ])
     })
 
@@ -171,7 +171,7 @@ describe('path-parser', () => {
         ])
         expect(parsePath('/*??')).toEqual([
             { type: 0, value: '/' },
-            { type: 3, value: '*', regex: '(.*)', name: '*', optional: true },
+            { type: 3, value: '*', regex: '(.+)', name: '*', optional: true },
             { type: 0, value: '?' },
         ])
         // name already marked optional: the marker after the group stays static

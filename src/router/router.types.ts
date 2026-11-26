@@ -89,7 +89,8 @@ export interface TProstoRouterOptions extends TProstoRouteOptions {
 export type TProstoRouteMatchFunc<ParamsType = TProstoParamsType> = (
     path: string,
     params: ParamsType,
-    utils: Record<string, unknown>,
+    /** defaults to the package's `safeDecodeURIComponent` */
+    utils?: Record<string, unknown>,
 ) => RegExpMatchArray | null
 
 export type TProstoBucketMatchFunc = (

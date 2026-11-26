@@ -1,8 +1,13 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 /* eslint-disable @typescript-eslint/ban-ts-comment */
 /* eslint-disable @typescript-eslint/no-empty-function */
-import { describe, it, expect, vi } from 'vitest'
-import { ProstoRouter, THttpMethod, TProstoLookupResult } from '.'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import {
+    ProstoRouter,
+    THttpMethod,
+    TProstoLookupResult,
+    TProstoRouterOptions,
+} from '.'
 import { TProstoLookupContext } from '..'
 
 const router = new ProstoRouter<TTestHandler>()
@@ -145,6 +150,12 @@ type TTestHandler = (ctx: TProstoLookupContext) => void
 
 function callHandler(found: TProstoLookupResult<TTestHandler>) {
     return found.route.handlers[0](found.ctx)
+}
+
+type THandler = () => string
+
+function names(found: TProstoLookupResult<THandler> | void) {
+    return found ? found.route.handlers.map((h) => h()) : undefined
 }
 function testPath(
     router: ProstoRouter<TTestHandler>,
@@ -537,5 +548,364 @@ describe('ProstoRouter optional params', () => {
             v2: undefined,
             v3: undefined,
         })
+    })
+})
+
+describe('ProstoRouter silent', () => {
+    const consoleMethods = ['info', 'log', 'warn', 'error'] as const
+    afterEach(() => {
+        vi.restoreAllMocks()
+    })
+
+    function spyConsole() {
+        return consoleMethods.map((m) =>
+            vi.spyOn(console, m).mockImplementation(() => {}),
+        )
+    }
+
+    function printed(spies: ReturnType<typeof spyConsole>) {
+        return spies.flatMap((s) => s.mock.calls.map((c) => String(c[0])))
+    }
+
+    const duplicateError =
+        'Attempt to register duplicated path: "/dup". Duplicate paths are disabled.\n' +
+        "You can enable duplicated paths removing 'disableDuplicatePath' option."
+
+    it('writes nothing on duplicate and same-handler registrations, handlers unchanged', () => {
+        const spies = spyConsole()
+        const quiet = new ProstoRouter({ silent: true })
+        const handler = () => {}
+        quiet.get('/dup', handler)
+        quiet.get('/dup', () => {})
+        quiet.get('/dup', handler)
+        quiet.get('/re/:id(\\d+)', handler)
+
+        expect(printed(spies)).toEqual([])
+        expect(quiet.find('GET', '/dup')!.route.handlers.length).toBe(2)
+    })
+
+    it('writes nothing before a disableDuplicatePath throw, still throws the same error', () => {
+        const spies = spyConsole()
+        const quiet = new ProstoRouter({
+            silent: true,
+            disableDuplicatePath: true,
+        })
+        quiet.get('/dup', () => {})
+
+        expect(() => quiet.get('/dup', () => {})).toThrowError(duplicateError)
+        expect(printed(spies)).toEqual([])
+    })
+
+    it('without silent, prints the messages', () => {
+        const spies = spyConsole()
+        const loud = new ProstoRouter()
+        const handler = () => {}
+        loud.get('/dup', handler)
+        loud.get('/dup', () => {})
+        loud.get('/dup', handler)
+        loud.get('/re/:id(\\d+)', handler)
+        const strict = new ProstoRouter({ disableDuplicatePath: true })
+        strict.get('/dup', () => {})
+        expect(() => strict.get('/dup', () => {})).toThrowError(duplicateError)
+
+        const lines = printed(spies)
+        for (const message of [
+            'The Router Initialized',
+            'Duplicate route registered GET:/dup',
+            'Duplicate route with same handler ignored GET:/dup',
+            'Route "/re/:id(\\d+)" uses custom regex.',
+            duplicateError,
+        ]) {
+            expect(lines.some((l) => l.includes(message))).toBe(true)
+        }
+        // two start-up notices + four registration messages, all via info
+        expect(spies[0]).toHaveBeenCalledTimes(6)
+    })
+})
+
+describe('ProstoRouter ignoreCase: paths differing only in case are one route', () => {
+    for (const ignoreTrailingSlash of [false, true]) {
+        describe(`ignoreTrailingSlash: ${ignoreTrailingSlash}`, () => {
+            const options: Partial<TProstoRouterOptions> = {
+                silent: true,
+                ignoreCase: true,
+                ignoreTrailingSlash,
+            }
+            const slash = ignoreTrailingSlash ? '/' : ''
+
+            it('static: one registry entry, handlers chained, found in any case', () => {
+                const r = new ProstoRouter<THandler>(options)
+                const h1 = r.get('/Users', () => 'A')
+                const h2 = r.get('/users', () => 'B')
+
+                expect(r.getRoutes().length).toBe(1)
+                expect(r.getRoutes()[0].path).toBe('/Users')
+                expect(h2.generalized).toBe(h1.generalized)
+                expect(h1.generalized).toBe('GET:/Users')
+                for (const path of ['/users', '/USERS', '/uSeRs' + slash]) {
+                    expect(names(r.lookup('GET', path))).toEqual(['A', 'B'])
+                }
+            })
+
+            it('parametric: one route, param names and values keep their case', () => {
+                const r = new ProstoRouter<THandler>(options)
+                const h1 = r.get('/Api/Users/:userId', () => 'A')
+                const h2 = r.get('/api/users/:userId', () => 'B')
+
+                expect(r.getRoutes().length).toBe(1)
+                expect(h2.generalized).toBe(h1.generalized)
+                const found = r.lookup('GET', '/API/users/AbC' + slash)
+                expect(names(found)).toEqual(['A', 'B'])
+                expect(found!.ctx.params).toEqual({ userId: 'AbC' })
+            })
+
+            it('wildcard: one route, the value keeps its case', () => {
+                const r = new ProstoRouter<THandler>(options)
+                r.get('/Files/*', () => 'A')
+                r.get('/FILES/*', () => 'B')
+
+                expect(r.getRoutes().length).toBe(1)
+                const found = r.lookup('GET', '/files/Docs/A.md')
+                expect(names(found)).toEqual(['A', 'B'])
+                expect(found!.ctx.params).toEqual({ '*': 'Docs/A.md' })
+            })
+
+            it('the duplicate rules apply to case variants', () => {
+                const r = new ProstoRouter<THandler>(options)
+                const handler = () => 'A'
+                r.get('/Users', handler)
+                r.get('/USERS', handler)
+                r.get('/Api/:id', handler)
+                r.get('/api/:id', handler)
+                expect(names(r.lookup('GET', '/users'))).toEqual(['A'])
+                expect(names(r.lookup('GET', '/api/1'))).toEqual(['A'])
+
+                const strict = new ProstoRouter<THandler>({
+                    ...options,
+                    disableDuplicatePath: true,
+                })
+                strict.get('/Users', handler)
+                strict.get('/Api/:id', handler)
+                expect(() => strict.get('/users', handler)).toThrowError(
+                    'Attempt to register duplicated path: "/users"',
+                )
+                expect(() => strict.get('/API/:id', handler)).toThrowError(
+                    'Attempt to register duplicated path: "/API/:id"',
+                )
+            })
+        })
+    }
+
+    it('non-ASCII letters fold the way lookup compares them', () => {
+        const KELVIN = String.fromCharCode(0x212a) // Kelvin sign, lower-cases to 'k'
+        const r = new ProstoRouter<THandler>({
+            silent: true,
+            ignoreCase: true,
+        })
+        // static routes: the lower-cased lookup table equates it with 'k'
+        r.get('/' + KELVIN, () => 'static-kelvin')
+        r.get('/k', () => 'static-k')
+        expect(names(r.lookup('GET', '/K'))).toEqual([
+            'static-kelvin',
+            'static-k',
+        ])
+        // parametric routes: the regex `i` flag equates 'ς' with 'Σ', but
+        // keeps the Kelvin sign apart from 'k'
+        r.get('/ς/:id', () => 'sigma-final')
+        r.get('/Σ/:id', () => 'sigma-upper')
+        r.get('/' + KELVIN + '/:id', () => 'kelvin')
+        r.get('/k/:id', () => 'k')
+        expect(names(r.lookup('GET', '/σ/1'))).toEqual([
+            'sigma-final',
+            'sigma-upper',
+        ])
+        expect(names(r.lookup('GET', '/' + KELVIN + '/1'))).toEqual(['kelvin'])
+        expect(names(r.lookup('GET', '/K/1'))).toEqual(['k'])
+    })
+
+    it('without ignoreCase, paths differing in case stay separate routes', () => {
+        const r = new ProstoRouter<THandler>({ silent: true })
+        r.get('/Users', () => 'A')
+        r.get('/users', () => 'B')
+        r.get('/Api/:id', () => 'C')
+        r.get('/api/:id', () => 'D')
+
+        expect(r.getRoutes().length).toBe(4)
+        expect(names(r.lookup('GET', '/Users'))).toEqual(['A'])
+        expect(names(r.lookup('GET', '/users'))).toEqual(['B'])
+        expect(names(r.lookup('GET', '/Api/1'))).toEqual(['C'])
+        expect(names(r.lookup('GET', '/api/1'))).toEqual(['D'])
+        expect(r.lookup('GET', '/USERS')).toBeUndefined()
+    })
+})
+
+describe('ProstoRouter wildcard regex is part of the route key', () => {
+    it('with and without a regex: two routes, looked up in registration order', () => {
+        const r = new ProstoRouter<THandler>({ silent: true })
+        const h1 = r.get('/w/*(\\d+)', () => 'digits')
+        const h2 = r.get('/w/*', () => 'any')
+
+        expect(r.getRoutes().length).toBe(2)
+        expect(h1.generalized).toBe('GET:/w/*(\\d+)')
+        expect(h2.generalized).toBe('GET:/w/*')
+        const digits = r.lookup('GET', '/w/123')
+        expect(names(digits)).toEqual(['digits'])
+        expect(digits!.ctx.params).toEqual({ '*': '123' })
+        const any = r.lookup('GET', '/w/abc')
+        expect(names(any)).toEqual(['any'])
+        expect(any!.ctx.params).toEqual({ '*': 'abc' })
+
+        // registered first, the plain wildcard serves the digits too
+        const reversed = new ProstoRouter<THandler>({ silent: true })
+        reversed.get('/w/*', () => 'any')
+        reversed.get('/w/*(\\d+)', () => 'digits')
+        expect(reversed.getRoutes().length).toBe(2)
+        expect(names(reversed.lookup('GET', '/w/123'))).toEqual(['any'])
+    })
+
+    it('an exact duplicate wildcard with a regex still chains', () => {
+        const r = new ProstoRouter<THandler>({ silent: true })
+        r.get('/w/*(\\d+)', () => 'A')
+        r.get('/w/*(\\d+)', () => 'B')
+        r.get('/f/*(\\d+).js', () => 'C')
+        r.get('/f/*(\\d+).js', () => 'D')
+
+        expect(r.getRoutes().length).toBe(2)
+        expect(names(r.lookup('GET', '/w/1'))).toEqual(['A', 'B'])
+        expect(names(r.lookup('GET', '/f/1.js'))).toEqual(['C', 'D'])
+        expect(r.lookup('GET', '/w/abc')).toBeUndefined()
+
+        const strict = new ProstoRouter<THandler>({
+            silent: true,
+            disableDuplicatePath: true,
+        })
+        strict.get('/w/*(\\d+)', () => 'A')
+        strict.get('/w/*', () => 'B')
+        expect(() => strict.get('/w/*(\\d+)', () => 'C')).toThrowError(
+            'Attempt to register duplicated path: "/w/*(\\d+)"',
+        )
+    })
+
+    it('wildcards without a regex keep their key', () => {
+        const r = new ProstoRouter<THandler>({ silent: true })
+        expect(r.get('/w/*', () => '').generalized).toBe('GET:/w/*')
+        expect(r.get('/w/*.js', () => '').generalized).toBe('GET:/w/*.js')
+        expect(r.get('/w/*/x/*', () => '').generalized).toBe('GET:/w/*/x/*')
+        expect(r.get('*', () => '').generalized).toBe('GET:/*')
+    })
+
+    it('under ignoreCase the static text folds, the regex is compared as written', () => {
+        const r = new ProstoRouter<THandler>({ silent: true, ignoreCase: true })
+        r.get('/W/*([a-z]+)', () => 'A')
+        r.get('/w/*([a-z]+)', () => 'B')
+        r.get('/w/*([A-Z]+)', () => 'C')
+
+        expect(r.getRoutes().length).toBe(2)
+        // `i` makes both regexes match the same paths: the first route serves
+        expect(names(r.lookup('GET', '/w/ABC'))).toEqual(['A', 'B'])
+        expect(names(r.lookup('GET', '/W/abc'))).toEqual(['A', 'B'])
+    })
+})
+
+describe('ProstoRouter optional marker is part of the route key', () => {
+    for (const order of ['required first', 'optional first']) {
+        it(`a param and its optional form are two reachable routes (${order})`, () => {
+            const r = new ProstoRouter<THandler>({ silent: true })
+            const pairs: [string, THandler][] = [
+                ['/o/:v', () => 'required'],
+                ['/o/:v?', () => 'optional'],
+            ]
+            if (order === 'optional first') pairs.reverse()
+            for (const [path, handler] of pairs) r.get(path, handler)
+
+            expect(r.getRoutes().length).toBe(2)
+            const required = r.lookup('GET', '/o/x')
+            expect(names(required)).toEqual(['required'])
+            expect(required!.ctx.params).toEqual({ v: 'x' })
+            const optional = r.lookup('GET', '/o')
+            expect(names(optional)).toEqual(['optional'])
+            expect(optional!.ctx.params.v).toBeUndefined()
+        })
+
+        it(`a wildcard and its optional form are two reachable routes (${order})`, () => {
+            const r = new ProstoRouter<THandler>({ silent: true })
+            const pairs: [string, THandler][] = [
+                ['/q/*', () => 'required'],
+                ['/q/*?', () => 'optional'],
+            ]
+            if (order === 'optional first') pairs.reverse()
+            for (const [path, handler] of pairs) r.get(path, handler)
+
+            expect(r.getRoutes().length).toBe(2)
+            const required = r.lookup('GET', '/q/x/y')
+            expect(names(required)).toEqual(['required'])
+            expect(required!.ctx.params).toEqual({ '*': 'x/y' })
+            expect(names(r.lookup('GET', '/q'))).toEqual(['optional'])
+        })
+    }
+
+    it('an exact optional duplicate still chains', () => {
+        const r = new ProstoRouter<THandler>({ silent: true })
+        r.get('/o/:v?', () => 'A')
+        r.get('/o/:v?', () => 'B')
+        r.get('/q/*(\\d+)?', () => 'C')
+        r.get('/q/*(\\d+)?', () => 'D')
+
+        expect(r.getRoutes().length).toBe(2)
+        expect(names(r.lookup('GET', '/o/x'))).toEqual(['A', 'B'])
+        expect(names(r.lookup('GET', '/q/1'))).toEqual(['C', 'D'])
+
+        const strict = new ProstoRouter<THandler>({
+            silent: true,
+            disableDuplicatePath: true,
+        })
+        strict.get('/o/:v', () => 'A')
+        strict.get('/o/:v?', () => 'B')
+        expect(() => strict.get('/o/:v?', () => 'C')).toThrowError(
+            'Attempt to register duplicated path: "/o/:v?"',
+        )
+    })
+
+    it('under ignoreCase the static text folds, the marker still counts', () => {
+        const r = new ProstoRouter<THandler>({ silent: true, ignoreCase: true })
+        r.get('/O/:v?', () => 'A')
+        r.get('/o/:v?', () => 'B')
+        r.get('/O/:v', () => 'C')
+
+        expect(r.getRoutes().length).toBe(2)
+        expect(names(r.lookup('GET', '/o'))).toEqual(['A', 'B'])
+        expect(names(r.lookup('GET', '/O/x'))).toEqual(['C'])
+    })
+
+    it('keys: only optional routes carry the marker', () => {
+        const r = new ProstoRouter<THandler>({ silent: true })
+        const key = (path: string) => r.get(path, () => '').generalized
+        expect(key('/o/:v')).toBe('GET:/o/<VAR([^\\/]+)>')
+        expect(key('/o/:v(\\d+)')).toBe('GET:/o/<VAR(\\d+)>')
+        expect(key('/o/:a-:b')).toBe('GET:/o/<VAR([^\\/]+)>-<VAR([^\\/]+)>')
+        expect(key('/q/*')).toBe('GET:/q/*')
+        expect(key('/q/*(\\d+)')).toBe('GET:/q/*(\\d+)')
+        expect(key('/o/:v?')).toBe('GET:/o/<VAR([^\\/]+)?>')
+        expect(key('/o/:v(\\d+)?')).toBe('GET:/o/<VAR(\\d+)?>')
+        expect(key('/q/*?')).toBe('GET:/q/*?')
+        expect(key('/q/*(\\d+)?')).toBe('GET:/q/*(\\d+)?')
+    })
+})
+
+describe('ProstoRouter handle.test', () => {
+    it('decodes with the package safeDecodeURIComponent when utils is omitted', () => {
+        const r = new ProstoRouter({ silent: true })
+        const handle = r.get('/u/:id/*', () => {})
+        const params: Record<string, string | string[]> = {}
+        expect(handle.test('/u/a%20b/c%2Fd', params)).toBeTruthy()
+        expect(params).toEqual({ id: 'a b', '*': 'c/d' })
+        expect(handle.test('/v/1', {})).toBeNull()
+
+        // explicit utils still win
+        const raw: Record<string, string | string[]> = {}
+        handle.test('/u/a%20b/x', raw, {
+            safeDecodeURIComponent: (v: string) => v,
+        })
+        expect(raw).toEqual({ id: 'a%20b', '*': 'x' })
     })
 })

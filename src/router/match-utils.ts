@@ -1,6 +1,7 @@
 import { TProstoParamsType, TProstoRouterPathBuilder } from '..'
 import CodeString from '../code'
 import { EPathSegmentType, TParsedSegment, TParsedSegmentParametric } from '../parser/p-types'
+import { safeDecodeURIComponent } from '../utils/decode'
 import { escapeRegex } from '../utils/regex'
 import { TProstoBucketMatchFunc, TProstoRoute, TProstoRouteMatchFunc } from './router.types'
 
@@ -52,7 +53,9 @@ export function generateFullMatchFunc<ParamsType = TProstoParamsType>(
     segments: TParsedSegment[],
     ignoreCase = false,
 ): TProstoRouteMatchFunc<ParamsType> {
-    const str = new CodeString<TProstoRouteMatchFunc<ParamsType>>()
+    const str = new CodeString<
+        (utils: typeof defaultMatchUtils) => TProstoRouteMatchFunc<ParamsType>
+    >()
     const regex = generateFullMatchRegex(segments)
     let index = 0
     const obj: Record<string, number[]> = {}
@@ -75,14 +78,18 @@ export function generateFullMatchFunc<ParamsType = TProstoParamsType>(
     })
     str.prepend(
         [
+            // `utils` defaults to the package's decoder
+            'return function (path, params, utils = defaultUtils) {',
             `const a = path.match(/^${regex}$/${ignoreCase ? 'i' : ''})`,
             'if (a) {',
         ],
         true,
     )
-    str.append(['}', 'return a'], true)
-    return str.generateFunction('path', 'params', 'utils')
+    str.append(['}', 'return a', '}'], true)
+    return str.generateFunction('defaultUtils')(defaultMatchUtils)
 }
+
+const defaultMatchUtils = { safeDecodeURIComponent }
 
 export function generatePathBuilder<ParamsType = TProstoParamsType>(
     segments: TParsedSegment[],
@@ -144,6 +151,8 @@ export function compileBucketMatcher(
     for (let ri = 0; ri < routes.length; ri++) {
         const route = routes[ri]
         const routeRegex = generateFullMatchRegex(route.segments)
+        // the route's empty delimiter group comes first, its captures follow
+        const delimiterGroupIndex = groupOffset
 
         // Build param name → capture group index mapping
         const byName: Record<string, number[]> = {}
@@ -155,7 +164,7 @@ export function compileBucketMatcher(
             ) {
                 const name = (seg as TParsedSegmentParametric).value
                 if (!byName[name]) byName[name] = []
-                byName[name].push(groupOffset + localIndex)
+                byName[name].push(delimiterGroupIndex + 1 + localIndex)
                 localIndex++
             }
         }
@@ -166,15 +175,14 @@ export function compileBucketMatcher(
             paramMappings.push({ name, groupIndices: byName[name] })
         }
 
-        // Each route: (?:routeRegex)() where () is the empty delimiter group
-        regexParts.push(`(?:${routeRegex})()`)
-        const delimiterGroupIndex = groupOffset + localIndex
+        // Each route: ()(?:routeRegex) where () is the empty delimiter group
+        regexParts.push(`()(?:${routeRegex})`)
         routeEntries.push({
             routeIndex: ri,
             delimiterGroupIndex,
             paramMappings,
         })
-        groupOffset = delimiterGroupIndex + 1
+        groupOffset = delimiterGroupIndex + 1 + localIndex
     }
 
     let masterRegex: RegExp
@@ -215,7 +223,10 @@ export function compileBucketMatcher(
         handlers[entry.delimiterGroupIndex] = hFactory(routes[entry.routeIndex])
     }
 
-    // Main matcher: single indexOf("", 1) to find which route matched
+    // Main matcher: single indexOf("", 1) to find which route matched. The
+    // groups of the alternatives that did not match are undefined, so the
+    // first '' is the matched route's delimiter, even when one of its own
+    // captures (a regex that accepts '') is empty too.
     return function (path: string, params: TProstoParamsType) {
         const m = masterRegex.exec(path)
         if (!m) return null

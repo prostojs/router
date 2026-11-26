@@ -112,13 +112,9 @@ const router = new ProstoRouter({
     // the handlers are collected into an array
     disableDuplicatePath: false,
 
-    // You can put any logger that implements
-    // TConsoleInterface interface
-    logger: ...,
-
-    // Specify which log messages to see
-    // (DEBUG, INFO, LOG, WARN, ERROR, NOTHING)
-    logLevel: EProstoLogLevel.INFO,
+    // Write nothing to the console
+    // (by default = false)
+    silent: false,
 
     // enables caching of mapping of
     // incoming paths to the handlers
@@ -127,6 +123,12 @@ const router = new ProstoRouter({
     cacheLimit: 50
 })
 ```
+
+**Duplicate paths.** Registering a path that is already registered adds its handler to that route's `handlers` array, in registration order. Registering the same handler again for the same path is ignored. With `disableDuplicatePath`, the second registration throws instead. Paths that differ only in their param names (`/users/:id` and `/users/:userId`) are the same path; the route keeps the names of its first registration. A param's or wildcard's regex is part of the path, and so is its optional marker: `/files/*(\d+)` and `/files/*` are two routes, and so are `/users/:id` and `/users/:id?`. Both `/files/…` routes match `/files/123`: the one registered first serves it, so register the narrower one first.
+
+**`ignoreCase`.** Paths that differ only in letter case (`/Users` and `/users`) are one route: duplicate paths, with the rules above. A lookup in any case finds the route. Param and wildcard values keep the case of the request URI. Param and wildcard regexes are compared as written: `:id([a-z]+)` and `:id([A-Z]+)` are two routes, and as both match the same paths, the one registered first serves them.
+
+**`silent`.** The router writes nothing to the console: no start-up notice, no duplicate-path or custom-regex warnings, and no message before a `disableDuplicatePath` error. The error is still thrown. Lookups never write to the console. `router.toTree()` still prints, because printing is what you call it for.
 
 ### Handlers Type
 
@@ -234,6 +236,14 @@ router.get('/api/user/:name1/:name2, () =>  'ok')
 router.get('/api/array/:name/:name/:name, () =>  'ok')
 ```
 
+**Empty values.** A param or wildcard matches one or more characters, so `/users/` does not match `/users/:id` and `/static/` does not match `/static/*`; the lookup moves on to the next route. Mark it `?` to allow its absence (the value is then `undefined`, see [Optional Parameters](./README.md#optional-parameters)), or write the regex out to accept an empty value:
+
+```ts
+router.get('/users/:id?', () => 'ok') // `/users/` and `/users`: id is undefined
+router.get('/users/:id([^\\/]*)', () => 'ok') // `/users/`: id is ''
+router.get('/static/*(.*)', () => 'ok') // `/static/`: '*' is ''
+```
+
 ### Wildcards
 
 Widlcard is specified with asterisk `'*'`
@@ -247,7 +257,7 @@ There are several options available:
 
 ```ts
 // the most common usage (will match all the URIs that
-// start with `/static/`)
+// start with `/static/` and have at least one more character)
 router.get('/static/*', () => 'ok')
 
 // will match all the URIs that start with `/static/`

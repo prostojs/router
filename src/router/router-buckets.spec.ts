@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import { ProstoRouter } from '.'
-import { compileBucketMatcher, compileSubBucketedMatcher } from './match-utils'
+import {
+    compileBucketMatcher,
+    compileIndividualMatchers,
+    compileSubBucketedMatcher,
+} from './match-utils'
 import {
     TProstoLookupResult,
     TProstoParamsType,
@@ -398,11 +402,13 @@ describe('parametric sub-buckets (by leading literal segments)', () => {
     })
 })
 
-describe('empty path segment (current behaviour)', () => {
-    // An empty value for a `:param` segment is not matched: the bucket matcher
-    // treats the empty capture as the route delimiter, so the lookup falls
-    // through (404 unless a wildcard catches it). Documented, not endorsed.
-    it('does not match an empty parametric segment', () => {
+describe('empty values: params and wildcards match one or more characters', () => {
+    // A default `:param` or `*` matches one or more characters, so it does not
+    // match an empty segment: the lookup moves on to the next route (404 when
+    // none matches). Mark it `?` to allow its absence, or write the regex out
+    // (`:x([^\/]*)`, `*(.*)`) to accept an empty value. Lookup, `test()` and
+    // the individual fallback matcher agree for every regex.
+    it('an empty segment does not match a default param', () => {
         const router = mkRouter(['/a/:x', '/a/:x/b/:y'])
         expect(resolve(router, '/a/')).toBeUndefined()
         expect(resolve(router, '/a//b/1')).toBeUndefined()
@@ -410,7 +416,7 @@ describe('empty path segment (current behaviour)', () => {
         expect(resolve(router, '/a/1')!.params).toEqual({ x: '1' })
     })
 
-    it('does not try other bucket routes after an empty capture', () => {
+    it('an empty segment matches no route of the bucket', () => {
         const router = mkRouter(['/a/:x', '/:y/:z'])
         expect(resolve(router, '/a/')).toBeUndefined()
         expect(resolve(router, '/b/')).toBeUndefined()
@@ -423,7 +429,7 @@ describe('empty path segment (current behaviour)', () => {
         expect(resolve(router, '/api/res3/1')!.params).toEqual({ id: '1' })
     })
 
-    it('an empty wildcard capture is not matched either', () => {
+    it('a default wildcard does not match an empty value either', () => {
         const router = mkRouter(['/a/:x', '/a/*'])
         expect(resolve(router, '/a/')).toBeUndefined()
         expect(resolve(router, '/a/1/2')).toEqual({
@@ -431,6 +437,126 @@ describe('empty path segment (current behaviour)', () => {
             params: { '*': '1/2' },
         })
     })
+
+    it('a route that would capture an empty value does not hide later routes', () => {
+        // `/x/:a-:b` is tried first (longer static part); for `/x/foo-` its
+        // `b` would be empty, so `/x/:c` serves it
+        const router = mkRouter(['/x/:c', '/x/:a-:b'])
+        expect(resolve(router, '/x/foo-')).toEqual({
+            route: '/x/:c',
+            params: { c: 'foo-' },
+        })
+        expect(resolve(router, '/x/foo-bar')).toEqual({
+            route: '/x/:a-:b',
+            params: { a: 'foo', b: 'bar' },
+        })
+        // same in the wildcard matcher: `/f/*.js` is tried before `/f/*`
+        const wild = mkRouter(['/f/*', '/f/*.js'])
+        expect(resolve(wild, '/f/.js')).toEqual({
+            route: '/f/*',
+            params: { '*': '.js' },
+        })
+        expect(resolve(wild, '/f/a.js')!.route).toBe('/f/*.js')
+    })
+
+    describe('a regex that accepts an empty value matches it everywhere', () => {
+        const cases: [string, string, TProstoParamsType][] = [
+            ['/a/:v([^\\/]*)', '/a/', { v: '' }],
+            ['/w/*(.*)', '/w/', { '*': '' }],
+            ['/n/:id(\\d*)', '/n/', { id: '' }],
+            ['/x/:a([^\\/]*)-:b', '/x/-b', { a: '', b: 'b' }],
+        ]
+        for (const [path, url, params] of cases) {
+            it(`${path} for ${url}: lookup, test() and the fallback`, () => {
+                const router = mkRouter([path])
+                expect(resolve(router, url)).toEqual({ route: path, params })
+
+                const handle = router.get(path, () => path)
+                const tested: TProstoParamsType = {}
+                expect(handle.test(url, tested)).toBeTruthy()
+                expect(tested).toEqual(params)
+
+                const route = router.getRoutes()[0] as TProstoRoute<
+                    unknown,
+                    unknown
+                >
+                const fallback: TProstoParamsType = {}
+                expect(
+                    compileIndividualMatchers([route], false)(url, fallback),
+                ).toBe(route)
+                expect(fallback).toEqual(params)
+            })
+        }
+
+        it('when the matched route is not the first of its bucket', () => {
+            // one master regex: `/a/:v([^\/]*)-x` (longer static) comes first
+            const router = mkRouter(['/a/:v([^\\/]*)', '/a/:v([^\\/]*)-x'])
+            expect(resolve(router, '/a/')).toEqual({
+                route: '/a/:v([^\\/]*)',
+                params: { v: '' },
+            })
+            expect(resolve(router, '/a/-x')).toEqual({
+                route: '/a/:v([^\\/]*)-x',
+                params: { v: '' },
+            })
+            expect(resolve(router, '/a/k-x')!.route).toBe('/a/:v([^\\/]*)-x')
+            expect(resolve(router, '/a/k')!.route).toBe('/a/:v([^\\/]*)')
+        })
+
+        it('the default regex agrees with the fallback too', () => {
+            const router = mkRouter(['/a/:v'])
+            const route = router.getRoutes()[0] as TProstoRoute<
+                unknown,
+                unknown
+            >
+            expect(compileIndividualMatchers([route], false)('/a/', {})).toBe(
+                null,
+            )
+            expect(router.get('/a/:v', () => '').test('/a/', {})).toBe(null)
+        })
+    })
+
+    it('`:v?` and `*?` allow absence', () => {
+        const router = mkRouter(['/a/:v?', '/w/*?'])
+        for (const url of ['/a/', '/a']) {
+            expect(resolve(router, url)).toEqual({
+                route: '/a/:v?',
+                params: { v: undefined },
+            })
+        }
+        expect(resolve(router, '/a/x')!.params).toEqual({ v: 'x' })
+        for (const url of ['/w/', '/w']) {
+            expect(resolve(router, url)).toEqual({
+                route: '/w/*?',
+                params: { '*': undefined },
+            })
+        }
+        expect(resolve(router, '/w/x/y')!.params).toEqual({ '*': 'x/y' })
+    })
+
+    for (const ignoreTrailingSlash of [false, true]) {
+        it(`lookup and test() agree (ignoreTrailingSlash: ${ignoreTrailingSlash})`, () => {
+            const rows: [
+                string,
+                string,
+                Record<string, string | undefined> | undefined,
+            ][] = [
+                ['/a/', '/a/:v', undefined],
+                ['/w/', '/w/*', undefined],
+                ['/z/.js', '/z/*.js', undefined],
+                ['/x/foo-', '/x/:a-:b', undefined],
+                ['/a/', '/a/:v?', { v: undefined }],
+                ['/a', '/a/:v?', { v: undefined }],
+            ]
+            for (const [url, path, params] of rows) {
+                const router = mkRouter([path], { ignoreTrailingSlash })
+                expect(resolve(router, url)?.params).toEqual(params)
+                const tested: TProstoParamsType = {}
+                const match = router.get(path, () => path).test(url, tested)
+                expect(match ? tested : undefined).toEqual(params)
+            }
+        })
+    }
 })
 
 describe('per-call ignoreTrailingSlash', () => {

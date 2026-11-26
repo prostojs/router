@@ -7,6 +7,13 @@ import {
     TParsedSegmentParametric,
 } from './p-types'
 
+/**
+ * Default regexes: a param or wildcard matches one or more characters (mark it
+ * `?` to allow its absence, or write the regex out to accept an empty value).
+ */
+export const DEFAULT_PARAM_REGEX = '([^\\/]+)'
+export const DEFAULT_WILDCARD_REGEX = '(.+)'
+
 export function parsePath(expr: string): TParsedSegment[] {
     let root
     try {
@@ -107,7 +114,7 @@ const paramNode = new Node<TParsedSegmentParametric>({
     data: {
         type: EPathSegmentType.VARIABLE,
         value: '',
-        regex: '([^\\/]*)',
+        regex: DEFAULT_PARAM_REGEX,
         name: '',
     },
 }).onClose(closeParametric)
@@ -125,7 +132,7 @@ const wildcardNode = new Node<TParsedSegmentParametric>({
     data: {
         type: EPathSegmentType.WILDCARD,
         value: '*',
-        regex: '(.*)',
+        regex: DEFAULT_WILDCARD_REGEX,
         name: '',
     },
 }).onClose(closeParametric)

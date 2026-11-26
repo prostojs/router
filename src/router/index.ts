@@ -1,6 +1,10 @@
 export * from './router.types'
 import { ProstoCache } from '@prostojs/cache'
-import { parsePath } from '../parser'
+import {
+    DEFAULT_PARAM_REGEX,
+    DEFAULT_WILDCARD_REGEX,
+    parsePath,
+} from '../parser'
 import { EPathSegmentType, TParsedSegmentParametric } from '../parser/p-types'
 import { safeDecodeURI, safeDecodeURIComponent } from '../utils/decode'
 import { countOfSlashes } from '../utils/strings'
@@ -40,6 +44,14 @@ const methods: THttpMethod[] = [
 
 type TProstoRouterCache = Record<string, ProstoCache>
 
+// param regexes that get no ReDoS warning: the default, its empty-accepting
+// form and the catch-all
+const KNOWN_SAFE_PARAM_REGEXES = new Set([
+    DEFAULT_PARAM_REGEX,
+    '([^\\/]*)',
+    '(.*)',
+])
+
 export class ProstoRouter<BaseHandlerType = TProstoRouteHandler> {
     protected readonly _options: TProstoRouterOptions
 
@@ -61,12 +73,15 @@ export class ProstoRouter<BaseHandlerType = TProstoRouteHandler> {
         }
         this._fastSanitize =
             !this._options.ignoreTrailingSlash && !this._options.ignoreCase
-        if (!this._options.silent) {
-            consoleInfo('The Router Initialized')
-        }
+        this._print(consoleInfo, 'The Router Initialized')
         if (_options?.cacheLimit) {
             this.cache = {}
         }
+    }
+
+    /** Every console message of the router goes through here: `silent` mutes it. */
+    private _print(write: (v: string) => void, v: string): void {
+        if (!this._options.silent) write(v)
     }
 
     protected getMethodCache(method: THttpMethod): ProstoCache | undefined {
@@ -137,57 +152,69 @@ export class ProstoRouter<BaseHandlerType = TProstoRouteHandler> {
         const hasCustomRegex = segments.some(
             (s) =>
                 s.type === EPathSegmentType.VARIABLE &&
-                s.regex !== '([^\\/]*)' &&
-                s.regex !== '(.*)',
+                !KNOWN_SAFE_PARAM_REGEXES.has(s.regex),
         )
-        if (hasCustomRegex && !this._options.silent) {
-            consoleWarn(
+        if (hasCustomRegex) {
+            this._print(
+                consoleWarn,
                 `Route "${path}" uses custom regex. ` +
                     'Ensure patterns do not allow catastrophic backtracking (ReDoS).',
             )
         }
 
-        const generalized =
-            method +
-            ':' +
-            segments
-                .map((s) => {
-                    switch (s.type) {
-                        case EPathSegmentType.STATIC:
-                            return s.value
-                        case EPathSegmentType.VARIABLE:
-                            return (
-                                '<VAR' +
-                                (s.regex === '([^-\\/]*)' ? '' : s.regex) +
-                                '>'
-                            )
-                        case EPathSegmentType.WILDCARD:
-                            return s.value
-                    }
-                })
-                .join('')
+        const isStatic =
+            (segments.length === 1 &&
+                segments[0].type === EPathSegmentType.STATIC) ||
+            segments.length === 0
+        // under ignoreCase, paths that lookup cannot tell apart are one route:
+        // the registry key folds static text the way lookup compares it
+        const { ignoreCase } = this._options
+        let generalized = method + ':'
+        let registryKey = generalized
+        for (const s of segments) {
+            if (s.type === EPathSegmentType.STATIC) {
+                generalized += s.value
+                registryKey += !ignoreCase
+                    ? s.value
+                    : isStatic
+                      ? s.value.toLowerCase() // the lower-cased static table
+                      : regexFoldCase(s.value) // the regex `i` flag
+                continue
+            }
+            // a param's or wildcard's regex (as written) and its optional
+            // marker are part of the key
+            const optional = s.optional ? '?' : ''
+            const part =
+                s.type === EPathSegmentType.VARIABLE
+                    ? '<VAR' + s.regex + optional + '>'
+                    : s.value +
+                      (s.regex === DEFAULT_WILDCARD_REGEX ? '' : s.regex) +
+                      optional
+            generalized += part
+            registryKey += part
+        }
         let route: TProstoRoute<HandlerType, ParamsType> = this.routesRegistry[
-            generalized
+            registryKey
         ] as TProstoRoute<HandlerType, ParamsType>
         if (route) {
             if (this._options.disableDuplicatePath) {
                 const error = `Attempt to register duplicated path: "${path}". Duplicate paths are disabled.\nYou can enable duplicated paths removing 'disableDuplicatePath' option.`
-                consoleError(error)
+                this._print(consoleError, error)
                 throw new Error(error)
             }
             if (route.handlers.includes(handler)) {
-                consoleError(
+                this._print(
+                    consoleError,
                     'Duplicate route with same handler ignored ' + generalized,
                 )
             } else {
-                consoleWarn('Duplicate route registered ' + generalized)
+                this._print(
+                    consoleWarn,
+                    'Duplicate route registered ' + generalized,
+                )
                 route.handlers.push(handler)
             }
         } else {
-            const isStatic =
-                (segments.length === 1 &&
-                    segments[0].type === EPathSegmentType.STATIC) ||
-                segments.length === 0
             const isParametric = !!segments.find(
                 (p) => p.type === EPathSegmentType.VARIABLE,
             )
@@ -205,7 +232,6 @@ export class ProstoRouter<BaseHandlerType = TProstoRouteHandler> {
                 segments.some(
                     (s) =>
                         s.type === EPathSegmentType.VARIABLE &&
-                        s.regex !== '([^\\/]*)' &&
                         !s.regex.includes('[^\\/]') &&
                         !s.regex.includes('[^/]'),
                 )
@@ -219,7 +245,7 @@ export class ProstoRouter<BaseHandlerType = TProstoRouteHandler> {
                     ? segments[0].value.toLowerCase()
                     : segments[0].value
                 : '/'
-            this.routesRegistry[generalized] = route = {
+            this.routesRegistry[registryKey] = route = {
                 method,
                 options: opts,
                 path: normalPath,
@@ -308,7 +334,8 @@ export class ProstoRouter<BaseHandlerType = TProstoRouteHandler> {
             isStatic: route.isStatic,
             isParametric: route.isParametric,
             isWildcard: route.isWildcard,
-            generalized,
+            // the route's, so every registration of one route reports one key
+            generalized: route.generalized,
         }
     }
 
@@ -790,6 +817,26 @@ function routeSorter(
         if (len) return len
     }
     return 0
+}
+
+/**
+ * Case folding of a non-unicode regex with the `i` flag (ECMAScript
+ * Canonicalize): two strings fold equal exactly when such a regex treats them
+ * as equal. Per code unit: upper-cased, unless that gives several units or
+ * maps a non-ASCII unit to ASCII.
+ */
+function regexFoldCase(v: string): string {
+    let folded = ''
+    for (let i = 0; i < v.length; i++) {
+        const ch = v[i]
+        const up = ch.toUpperCase()
+        folded +=
+            up.length === 1 &&
+            (ch.charCodeAt(0) < 128 || up.charCodeAt(0) >= 128)
+                ? up
+                : ch
+    }
+    return folded
 }
 
 function consoleError(v: string) {
