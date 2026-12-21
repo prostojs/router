@@ -1,52 +1,210 @@
 import { TProstoParamsType, TProstoRouterPathBuilder } from '..'
 import CodeString from '../code'
+import { DEFAULT_PARAM_REGEX } from '../parser'
 import { EPathSegmentType, TParsedSegment, TParsedSegmentParametric } from '../parser/p-types'
 import { safeDecodeURIComponent } from '../utils/decode'
 import { escapeRegex } from '../utils/regex'
 import { TProstoBucketMatchFunc, TProstoRoute, TProstoRouteMatchFunc } from './router.types'
 
+/** A route's regex source (no anchors) and where its captures land. */
+export interface TFullMatchRegex {
+    regex: string
+    /** param name → indexes of its capture groups, in path order */
+    paramGroups: Map<string, number[]>
+    /** index of the first group after this regex */
+    nextGroup: number
+}
+
+/**
+ * Path segment (the text between two slashes) whose first param is
+ * `segments[from]`.
+ */
+interface TPathSegment {
+    /** index of the segment that ends it, `segments.length` for the last one */
+    end: number
+    /** static text that a match must have between its last param and its end */
+    suffix: string
+    /** its params are matched as an atomic group */
+    atomic: boolean
+    /**
+     * index of the `-` between its mandatory params and the first optional one
+     * (`/:from-:to?`), 0 when there is none
+     */
+    dash: number
+}
+
+function scanPathSegment(segments: TParsedSegment[], from: number): TPathSegment {
+    let params = 0
+    let allDefault = true
+    let optional = false
+    let suffix = ''
+    let dash = 0
+    let end = from
+    for (; end < segments.length; end++) {
+        const segment = segments[end]
+        if (segment.type === EPathSegmentType.STATIC) {
+            const slash = segment.value.indexOf('/')
+            suffix = slash >= 0 ? segment.value.slice(0, slash) : segment.value
+            if (slash >= 0) break
+        } else {
+            if (segment.optional && !optional) {
+                optional = true
+                if (suffix === '-') dash = end - 1
+            }
+            params++
+            suffix = ''
+            if (segment.regex !== DEFAULT_PARAM_REGEX) allDefault = false
+        }
+    }
+    return {
+        end,
+        // after an optional param static text is optional too
+        suffix: optional ? '' : suffix,
+        atomic: params > 1 && allDefault,
+        dash,
+    }
+}
+
+function nonCapturing(segment: TParsedSegment): string {
+    return segment.type === EPathSegmentType.STATIC
+        ? escapeRegex(segment.value)
+        : segment.regex.replace(/^\((?:\?:)?/, '(?:')
+}
+
+/**
+ * Generates the regex source of a route; its capture groups are numbered from
+ * `firstGroup`, for a source that is embedded in a bigger regex.
+ *
+ * An optional param is in one optional group with the separator before it,
+ * `(?:\/([^\/]+)?)?`: without the separator it has no value. A group that a
+ * slash opens holds the rest of its path segment (`/:a?-:b?`).
+ *
+ * The `-` before the first optional param (`/:from-:to?`) may be absent. The
+ * params before it would take it as a part of their value, so each of them
+ * first tries to leave it: `((?:R)(?=\-)|(?:R))`.
+ *
+ * Several default params in one path segment (`/:from-:to/details`) are matched
+ * as an atomic group, `(?=(...))\N`: once the params are split, a mismatch
+ * further on must not try all the other splits (polynomial in the length of the
+ * path). No match is lost: default params do not cross a slash, and the greedy
+ * first split always reaches the end of the path segment.
+ */
 export function generateFullMatchRegex(
     segments: TParsedSegment[],
-    nonCapturing = false,
-): string {
+    firstGroup = 1,
+): TFullMatchRegex {
     let regex = ''
     let optional = false
-    segments.forEach((segment) => {
+    let nextGroup = firstGroup
+    const paramGroups = new Map<string, number[]>()
+    let scanned: TPathSegment | undefined
+    let atomicGroup = 0 // the open atomic group, 0 when there is none
+    let slashOpen = false // the optional group of a slash
+    let dashOpen = false // the optional group of a `-`
+    const closeAtomic = () => {
+        if (atomicGroup) regex += `))\\${atomicGroup}`
+        atomicGroup = 0
+    }
+    const closeDash = () => {
+        if (dashOpen) regex += ')?'
+        dashOpen = false
+    }
+    const closePathSegment = () => {
+        closeDash()
+        closeAtomic()
+        if (slashOpen) regex += ')?'
+        slashOpen = false
+    }
+    const openSlash = () => {
+        closePathSegment()
+        regex += '(?:\\/'
+        slashOpen = true
+    }
+    const openDash = () => {
+        closeDash()
+        regex += '(?:\\-'
+        dashOpen = true
+    }
+    segments.forEach((segment, i) => {
         switch (segment.type) {
-            case EPathSegmentType.STATIC:
+            case EPathSegmentType.STATIC: {
+                let { value } = segment
                 if (optional) {
-                    if (['-', '/'].includes(segment.value)) {
-                        regex += escapeRegex(segment.value) + '?'
+                    if (value === '/') {
+                        openSlash()
+                    } else if (value === '-') {
+                        openDash()
                     } else {
                         throw new Error(
-                            `Static route segment "${segment.value}" is not allowed after optional parameters.`,
+                            `Static route segment "${value}" is not allowed after optional parameters.`,
                         )
                     }
+                    break
+                }
+                if (i === scanned?.dash) {
+                    openDash()
+                    break
+                }
+                if (atomicGroup && i === scanned!.end) {
+                    const { suffix } = scanned!
+                    regex += escapeRegex(suffix)
+                    closeAtomic()
+                    value = value.slice(suffix.length)
+                }
+                const next = segments[i + 1] as
+                    | TParsedSegmentParametric
+                    | undefined
+                if (next?.optional && value.endsWith('/')) {
+                    regex += escapeRegex(value.slice(0, -1))
+                    openSlash()
                 } else {
-                    regex += escapeRegex(segment.value)
+                    regex += escapeRegex(value)
                 }
                 break
+            }
             case EPathSegmentType.VARIABLE:
-            case EPathSegmentType.WILDCARD:
+            case EPathSegmentType.WILDCARD: {
                 if (optional && !segment.optional)
                     throw new Error(
                         'Obligatory route parameters are not allowed after optional parameters. Use "?" to mark it as an optional route parameter.',
                     )
-                if (segment.optional && !optional) {
-                    if (regex.endsWith('/')) {
-                        regex += '?'
+                if (!scanned || i >= scanned.end) {
+                    scanned = scanPathSegment(segments, i)
+                    if (scanned.atomic) {
+                        if (scanned.suffix) {
+                            // without the suffix no split can match: do not
+                            // look for one
+                            regex += `(?=[^\\/]*${escapeRegex(scanned.suffix)}(?:\\/|$))`
+                        }
+                        regex += '(?=('
+                        atomicGroup = nextGroup++
                     }
                 }
-                regex += nonCapturing
-                    ? segment.regex.replace(/^\(/, '(?:')
-                    : segment.regex
+                if (i < scanned.dash) {
+                    const value = nonCapturing(segment)
+                    const rest = segments
+                        .slice(i + 1, scanned.dash + 1)
+                        .map(nonCapturing)
+                        .join('')
+                    regex += `(${value}(?=${rest})|${value})`
+                } else {
+                    regex += segment.regex
+                }
+                if (paramGroups.has(segment.value)) {
+                    paramGroups.get(segment.value)!.push(nextGroup++)
+                } else {
+                    paramGroups.set(segment.value, [nextGroup++])
+                }
                 if (segment.optional) {
                     optional = true
                     regex += '?'
                 }
+                closeDash()
+            }
         }
     })
-    return regex
+    closePathSegment()
+    return { regex, paramGroups, nextGroup }
 }
 
 export function generateFullMatchFunc<ParamsType = TProstoParamsType>(
@@ -56,26 +214,15 @@ export function generateFullMatchFunc<ParamsType = TProstoParamsType>(
     const str = new CodeString<
         (utils: typeof defaultMatchUtils) => TProstoRouteMatchFunc<ParamsType>
     >()
-    const regex = generateFullMatchRegex(segments)
-    let index = 0
-    const obj: Record<string, number[]> = {}
-    segments.forEach((segment) => {
-        switch (segment.type) {
-            case EPathSegmentType.VARIABLE:
-            case EPathSegmentType.WILDCARD:
-                index++
-                obj[segment.value] = obj[segment.value] || []
-                obj[segment.value].push(index)
-        }
-    })
-    Object.keys(obj).forEach((key) => {
+    const { regex, paramGroups } = generateFullMatchRegex(segments)
+    for (const [name, groups] of paramGroups) {
         str.append(
-            obj[key].length > 1
-                ? `\tparams['${key}'] = [${obj[key].map((i) => `utils.safeDecodeURIComponent(a[${i}])`).join(', ')}]`
-                : `\tparams['${key}'] = utils.safeDecodeURIComponent(a[${obj[key][0]}])`,
+            groups.length > 1
+                ? `\tparams['${name}'] = [${groups.map((i) => `utils.safeDecodeURIComponent(a[${i}])`).join(', ')}]`
+                : `\tparams['${name}'] = utils.safeDecodeURIComponent(a[${groups[0]}])`,
             true,
         )
-    })
+    }
     str.prepend(
         [
             // `utils` defaults to the package's decoder
@@ -131,6 +278,19 @@ export function generatePathBuilder<ParamsType = TProstoParamsType>(
     return str.generateFunction('params')
 }
 
+/** Code that assigns the captures of a match `m` to `params`. */
+function paramsFromMatch(paramGroups: TFullMatchRegex['paramGroups']): string {
+    let code = ''
+    for (const [name, groups] of paramGroups) {
+        const values = groups.map((i) => `m[${i}]`)
+        code +=
+            values.length === 1
+                ? `params['${name}'] = ${values[0]}\n`
+                : `params['${name}'] = [${values.join(', ')}]\n`
+    }
+    return code
+}
+
 export function compileBucketMatcher(
     routes: TProstoRoute<unknown, unknown>[],
     ignoreCase: boolean,
@@ -143,46 +303,22 @@ export function compileBucketMatcher(
     const routeEntries: Array<{
         routeIndex: number
         delimiterGroupIndex: number
-        paramMappings: Array<{ name: string; groupIndices: number[] }>
+        paramGroups: TFullMatchRegex['paramGroups']
     }> = []
 
     let groupOffset = 1 // match[0] is full match, groups start at 1
 
     for (let ri = 0; ri < routes.length; ri++) {
-        const route = routes[ri]
-        const routeRegex = generateFullMatchRegex(route.segments)
         // the route's empty delimiter group comes first, its captures follow
         const delimiterGroupIndex = groupOffset
-
-        // Build param name → capture group index mapping
-        const byName: Record<string, number[]> = {}
-        let localIndex = 0
-        for (const seg of route.segments) {
-            if (
-                seg.type === EPathSegmentType.VARIABLE ||
-                seg.type === EPathSegmentType.WILDCARD
-            ) {
-                const name = (seg as TParsedSegmentParametric).value
-                if (!byName[name]) byName[name] = []
-                byName[name].push(delimiterGroupIndex + 1 + localIndex)
-                localIndex++
-            }
-        }
-
-        const paramMappings: Array<{ name: string; groupIndices: number[] }> =
-            []
-        for (const name of Object.keys(byName)) {
-            paramMappings.push({ name, groupIndices: byName[name] })
-        }
-
-        // Each route: ()(?:routeRegex) where () is the empty delimiter group
-        regexParts.push(`()(?:${routeRegex})`)
-        routeEntries.push({
-            routeIndex: ri,
-            delimiterGroupIndex,
-            paramMappings,
-        })
-        groupOffset = delimiterGroupIndex + 1 + localIndex
+        const { regex, paramGroups, nextGroup } = generateFullMatchRegex(
+            routes[ri].segments,
+            delimiterGroupIndex + 1,
+        )
+        // Each route: ()(?:regex) where () is the empty delimiter group
+        regexParts.push(`()(?:${regex})`)
+        routeEntries.push({ routeIndex: ri, delimiterGroupIndex, paramGroups })
+        groupOffset = nextGroup
     }
 
     let masterRegex: RegExp
@@ -204,17 +340,7 @@ export function compileBucketMatcher(
         new Array(maxDelimiter + 1)
 
     for (const entry of routeEntries) {
-        let hBody = ''
-        for (const mapping of entry.paramMappings) {
-            if (mapping.groupIndices.length === 1) {
-                hBody += `params['${mapping.name}'] = m[${mapping.groupIndices[0]}]\n`
-            } else {
-                const parts = mapping.groupIndices
-                    .map((gi) => `m[${gi}]`)
-                    .join(', ')
-                hBody += `params['${mapping.name}'] = [${parts}]\n`
-            }
-        }
+        let hBody = paramsFromMatch(entry.paramGroups)
         hBody += `return route\n`
         const hFactory = new Function(
             'route',
@@ -395,38 +521,14 @@ export function compileIndividualMatchers(
     }> = []
 
     for (const route of routes) {
-        const routeRegex = generateFullMatchRegex(route.segments)
-        const regex = new RegExp(
-            `^${routeRegex}$`,
-            ignoreCase ? 'i' : '',
+        const { regex: source, paramGroups } = generateFullMatchRegex(
+            route.segments,
         )
-
-        const byName: Record<string, number[]> = {}
-        let groupIdx = 0
-        for (const seg of route.segments) {
-            if (
-                seg.type === EPathSegmentType.VARIABLE ||
-                seg.type === EPathSegmentType.WILDCARD
-            ) {
-                const name = (seg as TParsedSegmentParametric).value
-                if (!byName[name]) byName[name] = []
-                groupIdx++
-                byName[name].push(groupIdx)
-            }
-        }
-
-        let hBody = ''
-        for (const name of Object.keys(byName)) {
-            const indices = byName[name]
-            if (indices.length === 1) {
-                hBody += `params['${name}'] = m[${indices[0]}]\n`
-            } else {
-                hBody += `params['${name}'] = [${indices.map((gi) => `m[${gi}]`).join(', ')}]\n`
-            }
-        }
+        const regex = new RegExp(`^${source}$`, ignoreCase ? 'i' : '')
         const extractFn = new Function(
-            'm', 'params',
-            hBody,
+            'm',
+            'params',
+            paramsFromMatch(paramGroups),
         ) as (m: RegExpExecArray, params: TProstoParamsType) => void
 
         matchers.push({ regex, route, extract: extractFn })

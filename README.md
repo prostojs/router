@@ -272,6 +272,8 @@ router.get('/static/*/test/*', () => 'ok')
 router.get('/static/*(\\d+)', () => 'ok')
 ```
 
+**Match time.** A wildcard crosses slashes, so a path that almost matches is tried with every split between the wildcards: the time grows with the length of the path to the power of their number. Keep it to one or two wildcards per route (`/a/*/b/*/c/*/d` is open to long hostile paths), or limit the path length in front of the router. The same goes for custom regexes that can match the same text in several ways. Params without a regex are safe, and so are several of them in one path segment with the same separator (`/log/:year-:month-:day/summary`).
+
 ### Optional Parameters
 
 A parametric (wildcard) route can include optional parameters. If you wish to define optional parameters, they should appear at the end of the route. It is not permitted to have obligatory parameters after an optional parameter, and static segments should not appear after optional parameters, except when using `-` and `/` as separators between parameters.
@@ -288,13 +290,15 @@ To define a parameter (wildcard) as optional, simply add `?` at the end.
 router.get('/api/vars/:optionalKey?', () => 'ok')
 
 // Optional wildcard
-router.get('/api/vars/:*?', () => 'ok')
+router.get('/api/vars/*?', () => 'ok')
 
 // Several optional parameters
 router.get('/api/vars/:v1/:v2?/:v3?', () => 'ok')
 ```
 
-In the above example, the router allows routes with optional parameters to be defined using the `?` symbol at the end of the parameter name. For instance, `/api/vars/myKey` and `/api/vars/` are both valid routes for the first example. Similarly, the second example allows routes like `/api/vars/param1/param2` and `/api/vars/` to be matched. Lastly, the third example permits routes with one, two, or three parameters to be matched, with any combination of parameters being optional.
+In the above example, the router allows routes with optional parameters to be defined using the `?` symbol at the end of the parameter name. For instance, `/api/vars/myKey`, `/api/vars/` and `/api/vars` are all matched by the first example. Similarly, the second example allows routes like `/api/vars/param1/param2` and `/api/vars/` to be matched. Lastly, the third example permits routes with one, two, or three parameters to be matched, with any combination of parameters being optional.
+
+An optional parameter has a value only behind its separator, and the separator may be absent together with the value. `/list/:id?` matches `/list`, `/list/` and `/list/5`, but not `/listing` or `/list-5`. `/range/:from-:to?` matches `/range/1`, `/range/1-` and `/range/1-2`.
 
 ### Retrieving params
 

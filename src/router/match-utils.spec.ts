@@ -65,21 +65,26 @@ const segmentsOptional2: (TParsedSegmentStatic | TParsedSegmentParametric)[] = [
 
 describe('match-utils->generateFullMatchRegex', () => {
     it('must generate Full Match Regex with vars', () => {
-        expect(generateFullMatchRegex(segments)).toEqual(
+        expect(generateFullMatchRegex(segments).regex).toEqual(
             'static([^\\/]*)\\-(.*)',
         )
     })
     it('must generate Full Match Regex with multi vars', () => {
-        expect(generateFullMatchRegex(segmentsMulti)).toEqual(
+        expect(generateFullMatchRegex(segmentsMulti).regex).toEqual(
             '([^\\/]*)\\-([^\\/]*)\\-(.*)\\-(.*)',
         )
     })
     it('must generate Full Match Regex for optional vars', () => {
-        expect(generateFullMatchRegex(segmentsOptional)).toEqual(
-            '([^\\/]*)\\-([^\\/]*)\\-([^\\/]*)?\\-?(.*)?\\/?([^\\/]*)?',
+        // the `-` before the first optional var may be absent: the vars before
+        // it try to leave it
+        expect(generateFullMatchRegex(segmentsOptional).regex).toEqual(
+            '((?:[^\\/]*)(?=\\-(?:[^\\/]*)\\-)|(?:[^\\/]*))\\-' +
+                '((?:[^\\/]*)(?=\\-)|(?:[^\\/]*))(?:\\-([^\\/]*)?)?' +
+                '(?:\\-(.*)?)?(?:\\/([^\\/]*)?)?',
         )
-        expect(generateFullMatchRegex(segmentsOptional2)).toEqual(
-            '\\/start\\/?([^\\/]*)?\\/?([^\\/]*)?\\/?([^-]*)?\\-?([^\\/]*)?',
+        expect(generateFullMatchRegex(segmentsOptional2).regex).toEqual(
+            '\\/start(?:\\/([^\\/]*)?)?(?:\\/([^\\/]*)?)?' +
+                '(?:\\/([^-]*)?(?:\\-([^\\/]*)?)?)?',
         )
     })
 })

@@ -6,6 +6,7 @@ import {
     compileSubBucketedMatcher,
 } from './match-utils'
 import {
+    THttpMethod,
     TProstoLookupResult,
     TProstoParamsType,
     TProstoRoute,
@@ -601,5 +602,310 @@ describe('per-call ignoreTrailingSlash', () => {
     it('keeps "/" as is', () => {
         const router = mkRouter(['/'])
         expect(router.lookup('GET', '/', true)?.route.path).toBe('')
+    })
+})
+
+describe('several params in one path segment', () => {
+    const lookup = (route: string, path: string, options?: Partial<TProstoRouterOptions>) =>
+        resolve(mkRouter([route], options), path)?.params
+
+    it('splits greedily, whatever follows the path segment', () => {
+        for (const rest of ['', '/summary']) {
+            const route = '/log/:y-:m-:d' + rest
+            for (const [values, params] of [
+                ['2026-12-21', { y: '2026', m: '12', d: '21' }],
+                ['a-b-c-d', { y: 'a-b', m: 'c', d: 'd' }],
+                ['a-----', { y: 'a-', m: '-', d: '-' }],
+                ['-----', { y: '-', m: '-', d: '-' }],
+                ['a-b', undefined],
+                ['a-b-', undefined],
+                ['', undefined],
+            ] as const) {
+                expect(lookup(route, `/log/${values}${rest}`), values).toEqual(
+                    params,
+                )
+            }
+        }
+    })
+
+    it('keeps static text around the params', () => {
+        const route = '/v:major-to-:minor-beta/x'
+        expect(lookup(route, '/v1-to-2-beta/x')).toEqual({
+            major: '1',
+            minor: '2',
+        })
+        expect(lookup(route, '/v1-to-2-beta-beta/x')).toEqual({
+            major: '1',
+            minor: '2-beta',
+        })
+        expect(lookup(route, '/v1-to-2/x')).toBeUndefined()
+        expect(lookup(route, '/v1-to-2-betas/x')).toBeUndefined()
+    })
+
+    it('several such routes in one bucket each get their own captures', () => {
+        const router = mkRouter([
+            '/:kind/:from-:to/details',
+            '/:kind/:y-:m-:d/summary',
+            '/:kind/:id/:from-:to',
+            '/:a-:b/:c-:d/:e-:f',
+            '/:p-:p/:p-:p/pairs',
+            '/:kind/:id/plain',
+        ])
+        expect(buckets(router).size).toBe(1)
+        for (const [path, route, params] of [
+            [
+                '/x/ams-lax/details',
+                '/:kind/:from-:to/details',
+                { kind: 'x', from: 'ams', to: 'lax' },
+            ],
+            [
+                '/x/2026-12-21/summary',
+                '/:kind/:y-:m-:d/summary',
+                { kind: 'x', y: '2026', m: '12', d: '21' },
+            ],
+            ['/x/7/plain', '/:kind/:id/plain', { kind: 'x', id: '7' }],
+            [
+                '/1-2/3-4/pairs',
+                '/:p-:p/:p-:p/pairs',
+                { p: ['1', '2', '3', '4'] },
+            ],
+            [
+                '/1/2/3-4',
+                '/:kind/:id/:from-:to',
+                { kind: '1', id: '2', from: '3', to: '4' },
+            ],
+            ['/1/2/3', undefined, undefined],
+        ] as const) {
+            const found = resolve(router, path)
+            expect(found?.route, path).toBe(route)
+            expect(found?.params, path).toEqual(params)
+        }
+    })
+
+    it('the fallback without a master regex extracts the same params', () => {
+        const router = mkRouter([
+            '/:k/:y-:m-:d/summary',
+            '/:k/:from-:to/details',
+        ])
+        const routes = [...buckets(router).values()][0]
+        const matcher = compileIndividualMatchers(routes, false)
+        const params: TProstoParamsType = {}
+        expect(matcher('/k/a-b-c/details', params)?.path).toBe(
+            '/:k/:from-:to/details',
+        )
+        expect(params).toEqual({ k: 'k', from: 'a-b', to: 'c' })
+    })
+
+    it('ignoreCase: static text in any case, values keep theirs', () => {
+        const route = '/Log/:from-To-:till/Details'
+        const options = { ignoreCase: true }
+        expect(lookup(route, '/lOG/Ab-tO-Cd/dETAILS', options)).toEqual({
+            from: 'Ab',
+            till: 'Cd',
+        })
+        expect(lookup(route, '/lOG/Ab-tO-Cd/dETAIL', options)).toBeUndefined()
+    })
+
+    it('encoded characters: decoded in the values, an encoded slash is not a separator', () => {
+        const route = '/f/:from-:to/details'
+        expect(lookup(route, '/f/a%20b-%C3%A9%25/details')).toEqual({
+            from: 'a b',
+            to: 'é%',
+        })
+        expect(lookup(route, '/f/a%2Fb-c/details')).toEqual({
+            from: 'a/b',
+            to: 'c',
+        })
+    })
+
+    it('a custom regex in the path segment may give up a longer match', () => {
+        const route = '/t/:name-:n(\\d+)-:rest/x'
+        expect(lookup(route, '/t/a-1-2-b/x')).toEqual({
+            name: 'a-1',
+            n: '2',
+            rest: 'b',
+        })
+        expect(lookup(route, '/t/a-b-c/x')).toBeUndefined()
+        expect(lookup('/t/:n(\\d+)h:m(\\d+)m/x', '/t/10h30m/x')).toEqual({
+            n: '10',
+            m: '30',
+        })
+    })
+
+    it('optional params, in the path segment and after it', () => {
+        const inside = '/r/:from-:to?'
+        expect(lookup(inside, '/r/1-2')).toEqual({ from: '1', to: '2' })
+        expect(lookup(inside, '/r/1-')).toEqual({ from: '1', to: undefined })
+        const after = '/r/:from-:to/:page?'
+        expect(lookup(after, '/r/1-2')).toEqual({
+            from: '1',
+            to: '2',
+            page: undefined,
+        })
+        expect(lookup(after, '/r/1-2/3')).toEqual({
+            from: '1',
+            to: '2',
+            page: '3',
+        })
+    })
+
+    it('the handle test() fills the params', () => {
+        const router = new ProstoRouter({ silent: true })
+        const { test } = router.get('/log/:y-:m-:d/summary', () => {})
+        const params: TProstoParamsType = {}
+        expect(test('/log/a-b-c/summary', params)).toBeTruthy()
+        expect(params).toEqual({ y: 'a', m: 'b', d: 'c' })
+        expect(test('/log/a-b-c/other', {})).toBeNull()
+    })
+
+    it.each([
+        ['/log/:y-:m-:d/summary', '/x'],
+        ['/log/:y-:m-:d-log/x', '/x'],
+        ['/log/:y-:m-:d-log', ''],
+        ['/log/:y-:m-:d/:page?', '/x/y'],
+        ['/log/:y-:m-:d?', '/x'],
+        ['/*/:y-:m-:d', '/x'],
+    ])('a mismatch after %s does not try every split', (route, rest) => {
+        const router = mkRouter([route])
+        router.compile()
+        const start = performance.now()
+        expect(resolve(router, '/log/' + '-'.repeat(3000) + rest)).toBe(
+            undefined,
+        )
+        // seconds when every split is tried, under a millisecond otherwise
+        expect(performance.now() - start).toBeLessThan(500)
+    })
+})
+
+describe('names of Object.prototype members are ordinary methods and paths', () => {
+    it.each([0, 10])('cacheLimit %i', (cacheLimit) => {
+        const router = mkRouter(['/x', '/u/:id'], { cacheLimit })
+        for (const name of ['constructor', 'toString', '__proto__']) {
+            const method = name as THttpMethod
+            expect(router.lookup(method, '/x')).toBeUndefined()
+            expect(router.lookup('GET', name)).toBeUndefined()
+            const handler = () => name
+            router.on(method, '/' + name, handler)
+            expect(router.lookup(method, '/' + name)?.route.handlers).toEqual([
+                handler,
+            ])
+        }
+        expect(resolve(router, '/x')?.route).toBe('/x')
+    })
+})
+
+describe('an optional param has a value only behind its separator', () => {
+    // [route, path, params]; undefined: no match
+    const cases: [string, string, Record<string, unknown> | undefined][] = [
+        ['/list/:id?', '/list', { id: undefined }],
+        ['/list/:id?', '/list/', { id: undefined }],
+        ['/list/:id?', '/list/5', { id: '5' }],
+        ['/list/:id?', '/listfoo', undefined],
+        ['/list/:id?', '/list-5', undefined],
+        ['/list/:id?', '/list/5/6', undefined],
+        ['/w/*?', '/w', { '*': undefined }],
+        ['/w/*?', '/w/', { '*': undefined }],
+        ['/w/*?', '/w/a/b', { '*': 'a/b' }],
+        ['/w/*?', '/wa/b', undefined],
+        ['/:a?/:b?', '/', { a: undefined, b: undefined }],
+        ['/:a?/:b?', '/1', { a: '1', b: undefined }],
+        ['/:a?/:b?', '/1/2', { a: '1', b: '2' }],
+        ['/v/:a?/:b?', '/v', { a: undefined, b: undefined }],
+        ['/v/:a?/:b?', '/v/1/', { a: '1', b: undefined }],
+        ['/v/:a?/:b?', '/v/1/2', { a: '1', b: '2' }],
+        ['/v/:a?/:b?', '/v1/2', undefined],
+        ['/v/:a?/:b?', '/v1', undefined],
+        // the slash is there, the regex of `a` does not take the value
+        ['/v/:a(\\d+)?/:b?', '/v/x', { a: undefined, b: 'x' }],
+        ['/v/:a(\\d+)?/:b?', '/v/5x', { a: undefined, b: '5x' }],
+        ['/u/:id/:tab?', '/u/7', { id: '7', tab: undefined }],
+        ['/u/:id/:tab?', '/u/7/info', { id: '7', tab: 'info' }],
+        ['/x/:a-:b?', '/x/1', { a: '1', b: undefined }],
+        ['/x/:a-:b?', '/x/1-', { a: '1', b: undefined }],
+        ['/x/:a-:b?', '/x/1-2', { a: '1', b: '2' }],
+        ['/x/:a-:b?', '/x/1-2-3', { a: '1-2', b: '3' }],
+        ['/x/:a-:b?', '/x/', undefined],
+        ['/x/:a-:b?', '/x-1', undefined],
+        ['/x/:a(\\d+)-:b?', '/x/12', { a: '12', b: undefined }],
+        ['/x/:a(\\d+)-:b?', '/x/12-b', { a: '12', b: 'b' }],
+        ['/x/:a(\\d+)-:b?', '/x/12b', undefined],
+        ['/x/:y-:m-:d?', '/x/2026', undefined],
+        [
+            '/x/:y-:m-:d?',
+            '/x/2026-12',
+            { y: '2026', m: '12', d: undefined },
+        ],
+        ['/x/:y-:m-:d?', '/x/2026-12-21', { y: '2026', m: '12', d: '21' }],
+        ['/x/:a-:b?/:c?', '/x/1/3', { a: '1', b: undefined, c: '3' }],
+        ['/x/:a-:b?/:c?', '/x/1-2/3', { a: '1', b: '2', c: '3' }],
+        // a slash opens its path segment: no `b` without it
+        ['/x/:a?-:b?', '/x-5', undefined],
+        ['/x/:a(\\d+)?-:b?', '/x/1-2', { a: '1', b: '2' }],
+        ['/x/:a-:b-z/:c?', '/x/1-2-z/3', { a: '1', b: '2', c: '3' }],
+        ['/x/:a-:b-z/:c?', '/x/1-2-z', { a: '1', b: '2', c: undefined }],
+        ['/x/:a-:b-z/:c?', '/x/1-2-z3', undefined],
+        // no separator in the route: the value follows directly
+        ['/v:n(\\d+)?', '/v2', { n: '2' }],
+    ]
+
+    for (const ignoreCase of [false, true]) {
+        it.each(cases)(
+            `%s for %s (ignoreCase: ${ignoreCase})`,
+            (route, path, params) => {
+                const router = new ProstoRouter<THandler>({
+                    silent: true,
+                    ignoreCase,
+                })
+                const { test } = router.get(route, () => route)
+                const asked = ignoreCase ? path.toUpperCase() : path
+                const expected =
+                    params &&
+                    Object.fromEntries(
+                        Object.entries(params).map(([k, v]) => [
+                            k,
+                            ignoreCase && typeof v === 'string'
+                                ? v.toUpperCase()
+                                : v,
+                        ]),
+                    )
+                expect(resolve(router, asked)?.params).toEqual(expected)
+                expect(resolve(router, asked + '?q=1/2-3')?.params).toEqual(
+                    expected,
+                )
+                const tested: TProstoParamsType = {}
+                expect(!!test(asked, tested)).toBe(!!params)
+                expect(tested).toEqual(expected ?? {})
+            },
+        )
+    }
+
+    it('ignoreTrailingSlash', () => {
+        const router = mkRouter(['/list/:id?', '/x/:a-:b?'], {
+            ignoreTrailingSlash: true,
+        })
+        expect(resolve(router, '/list/')?.params).toEqual({ id: undefined })
+        expect(resolve(router, '/list/5/')?.params).toEqual({ id: '5' })
+        expect(resolve(router, '/listfoo/')).toBeUndefined()
+        expect(resolve(router, '/x/1/')?.params).toEqual({
+            a: '1',
+            b: undefined,
+        })
+    })
+
+    it.each([
+        ['/api/users-admin', '/api/users/:id?'],
+        ['/api/users/:id?', '/api/users-admin'],
+        ['/api/:page', '/api/users/:id?'],
+        ['/api/users/:id?', '/api/:page'],
+        ['/api/users/:id?', '/*'],
+        ['/*', '/api/users/:id?'],
+    ])('a longer name goes to its own route: %s, then %s', (...routes) => {
+        const router = mkRouter(routes)
+        const other = routes.find((r) => r !== '/api/users/:id?')
+        expect(resolve(router, '/api/users-admin')?.route).toBe(other)
+        expect(resolve(router, '/api/users/5')).toEqual({
+            route: '/api/users/:id?',
+            params: { id: '5' },
+        })
     })
 })

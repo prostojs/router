@@ -44,6 +44,15 @@ const methods: THttpMethod[] = [
 
 type TProstoRouterCache = Record<string, ProstoCache>
 
+/**
+ * An object without inherited keys: the method and the path of a lookup may
+ * come from the client, so `constructor` or `toString` must not find anything.
+ * An instance keeps V8's fast properties, `Object.create(null)` has slow ones
+ * (a static lookup takes a third longer).
+ */
+const Dictionary = function () {} as unknown as new <T>() => T
+Dictionary.prototype = Object.create(null)
+
 // param regexes that get no ReDoS warning: the default, its empty-accepting
 // form and the catch-all
 const KNOWN_SAFE_PARAM_REGEXES = new Set([
@@ -75,7 +84,7 @@ export class ProstoRouter<BaseHandlerType = TProstoRouteHandler> {
             !this._options.ignoreTrailingSlash && !this._options.ignoreCase
         this._print(consoleInfo, 'The Router Initialized')
         if (_options?.cacheLimit) {
-            this.cache = {}
+            this.cache = new Dictionary()
         }
     }
 
@@ -106,15 +115,7 @@ export class ProstoRouter<BaseHandlerType = TProstoRouteHandler> {
         }
     }
 
-    protected root: TProstoRouterMainIndex = {
-        GET: undefined,
-        PUT: undefined,
-        POST: undefined,
-        PATCH: undefined,
-        DELETE: undefined,
-        HEAD: undefined,
-        OPTIONS: undefined,
-    }
+    protected root: TProstoRouterMainIndex = new Dictionary()
 
     protected routes: TProstoRoute<unknown, unknown>[] = []
 
@@ -140,7 +141,7 @@ export class ProstoRouter<BaseHandlerType = TProstoRouteHandler> {
         const segments = parsePath(normalPath)
         if (!root[method]) {
             root[method] = {
-                statics: {},
+                statics: new Dictionary(),
                 parametrics: {
                     byParts: new Map(),
                 },
