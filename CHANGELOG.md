@@ -1,3 +1,12 @@
+## [0.3.8](https://github.com/prostojs/router/compare/v0.3.7...v0.3.8) (2026-12-21)
+
+
+### Bug Fixes
+
+* client-chosen method or path names never reach inherited members; optional separators; no polynomial time for several params in a segment ([a499dc3](https://github.com/prostojs/router/commit/a499dc323c3bff9f77b0c0f826d9336b8c8b18ed))
+
+
+
 ## [0.3.7](https://github.com/prostojs/router/compare/v0.3.6...v0.3.7) (2026-11-26)
 
 
