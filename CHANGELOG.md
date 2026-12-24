@@ -1,3 +1,12 @@
+## [0.3.9](https://github.com/prostojs/router/compare/v0.3.8...v0.3.9) (2026-12-24)
+
+
+### Bug Fixes
+
+* a param with a regex competes with other params in registration order ([e900978](https://github.com/prostojs/router/commit/e900978e5fbde8e18428ea1723d7fe8b6b9c3097))
+
+
+
 ## [0.3.8](https://github.com/prostojs/router/compare/v0.3.7...v0.3.8) (2026-12-21)
 
 
