@@ -234,7 +234,8 @@ export class ProstoRouter<BaseHandlerType = TProstoRouteHandler> {
                     (s) =>
                         s.type === EPathSegmentType.VARIABLE &&
                         !s.regex.includes('[^\\/]') &&
-                        !s.regex.includes('[^/]'),
+                        !s.regex.includes('[^/]') &&
+                        !SLASH_FREE_REGEX.test(s.regex),
                 )
             const lengths = segments
                 .slice(0, firstOptional >= 0 ? firstOptional : undefined)
@@ -802,6 +803,13 @@ function insertSorted(
     }
     arr.splice(lo, 0, route)
 }
+
+/**
+ * Param regexes that surely match no slash: `\d`, `\w`, letters, digits and plain classes such as
+ * `[a-z0-9_-]`. Such a route is ordered among the other params; anything else is tried after them.
+ */
+const SLASH_FREE_REGEX =
+    /^(?:\\[dw.-]|[\w|+*?(){},:-]|\[-?(?:\\[dw.-]|\d-\d|[a-z]-[a-z]|[A-Z]-[A-Z]|[\w.~@+%])+-?\])+$/
 
 function routeSorter(
     a: TProstoRoute<unknown>,

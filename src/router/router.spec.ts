@@ -909,3 +909,45 @@ describe('ProstoRouter handle.test', () => {
         expect(raw).toEqual({ id: 'a%20b', '*': 'x' })
     })
 })
+
+describe('routes that differ only in the regex of a param', () => {
+    const serve = (paths: string[], url: string) => {
+        const router = new ProstoRouter<() => string>({ silent: true })
+        for (const path of paths) router.on('GET', path, () => path)
+        return router.lookup('GET', url)?.route.handlers[0]()
+    }
+
+    it.each([
+        ['(\\d+)', '7', 'x'],
+        ['([a-z]+)', 'x', '7'],
+        ['([\\w.-]+)', 'a-b.c', '~'],
+        ['(\\d{4}|latest)', 'latest', 'old'],
+        ['((?:v)?\\d+)', 'v1', 'x'],
+    ])(
+        'the narrow one registered first serves what it matches: %s',
+        (regex, hit, miss) => {
+            const narrow = `/u/:id${regex}`
+            expect(serve([narrow, '/u/:slug'], `/u/${hit}`)).toBe(narrow)
+            expect(serve([narrow, '/u/:slug'], `/u/${miss}`)).toBe('/u/:slug')
+            expect(serve([`${narrow}/x`, '/u/:slug/x'], `/u/${hit}/x`)).toBe(
+                `${narrow}/x`,
+            )
+            expect(serve(['/u/:slug', narrow], `/u/${hit}`)).toBe('/u/:slug')
+            expect(serve([narrow, '/u/*'], `/u/${miss}/more`)).toBe('/u/*')
+        },
+    )
+
+    it.each([
+        '(.+)',
+        '(\\D+)',
+        '([.-9]+)',
+        '([!-z]+)',
+        '([^x]+)',
+        '(\\S+)',
+        '(a\\/b)',
+        '([\\W]+)',
+    ])('a regex that may match a slash still does: %s', (regex) => {
+        const path = `/f/:rest${regex}`
+        expect(serve([path], '/f/a/b') ?? serve([path], '/f/./.')).toBe(path)
+    })
+})
