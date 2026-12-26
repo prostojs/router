@@ -1,10 +1,18 @@
 import { TProstoParamsType, TProstoRouterPathBuilder } from '..'
 import CodeString from '../code'
 import { DEFAULT_PARAM_REGEX } from '../parser'
-import { EPathSegmentType, TParsedSegment, TParsedSegmentParametric } from '../parser/p-types'
+import {
+    EPathSegmentType,
+    TParsedSegment,
+    TParsedSegmentParametric,
+} from '../parser/p-types'
 import { safeDecodeURIComponent } from '../utils/decode'
 import { escapeRegex } from '../utils/regex'
-import { TProstoBucketMatchFunc, TProstoRoute, TProstoRouteMatchFunc } from './router.types'
+import {
+    TProstoBucketMatchFunc,
+    TProstoRoute,
+    TProstoRouteMatchFunc,
+} from './router.types'
 
 /** A route's regex source (no anchors) and where its captures land. */
 export interface TFullMatchRegex {
@@ -33,7 +41,10 @@ interface TPathSegment {
     dash: number
 }
 
-function scanPathSegment(segments: TParsedSegment[], from: number): TPathSegment {
+function scanPathSegment(
+    segments: TParsedSegment[],
+    from: number,
+): TPathSegment {
     let params = 0
     let allDefault = true
     let optional = false
@@ -253,27 +264,36 @@ export function generatePathBuilder<ParamsType = TProstoParamsType>(
                 index[segment.value] = 0
         }
     })
-    str.append('return `')
-    segments.forEach((segment) => {
-        switch (segment.type) {
-            case EPathSegmentType.STATIC:
-                str.append(segment.value.replace(/`/g, '\\`'))
-                break
-            case EPathSegmentType.VARIABLE:
-            case EPathSegmentType.WILDCARD:
-                if (obj[segment.value] > 1) {
-                    str.append(
-                        "${ params['" +
-                            segment.value +
-                            `'][${index[segment.value]}] }`,
-                    )
-                    index[segment.value]++
-                } else {
-                    str.append("${ params['" + segment.value + "'] }")
-                }
+    str.append('let path = ""')
+    segments.forEach((segment, i) => {
+        if (segment.type === EPathSegmentType.STATIC) {
+            const next = segments[i + 1]
+            // the separator before an optional value goes out with the value
+            const text =
+                next && next.type !== EPathSegmentType.STATIC && next.optional
+                    ? segment.value.replace(/[/-]$/, '')
+                    : segment.value
+            str.append(`\npath += ${JSON.stringify(text)}`)
+            return
         }
+        const name = JSON.stringify(segment.value)
+        const value =
+            obj[segment.value] > 1
+                ? `params?.[${name}]?.[${index[segment.value]++}]`
+                : `params?.[${name}]`
+        if (segment.optional) {
+            const before = segments[i - 1]
+            const separator =
+                before?.type === EPathSegmentType.STATIC
+                    ? (/[/-]$/.exec(before.value)?.[0] ?? '')
+                    : ''
+            // optional values end a path: without one, what follows is left out
+            str.append(`\nif (${value} == null) return path || "/"`)
+            str.append(`\npath += ${JSON.stringify(separator)}`)
+        }
+        str.append(`\npath += ${value}`)
     })
-    str.append('`')
+    str.append('\nreturn path')
 
     return str.generateFunction('params')
 }
@@ -325,7 +345,8 @@ export function compileBucketMatcher(
     try {
         masterRegex = new RegExp(
             `^(?:${regexParts.join('|')})$`,
-            ignoreCase ? 'i' : '',
+            // `s`: a line break is a character like any other
+            ignoreCase ? 'is' : 's',
         )
     } catch {
         // Master regex too large (e.g. too many capture groups) — fall back
@@ -335,9 +356,15 @@ export function compileBucketMatcher(
 
     // Build per-handler functions: delimiterIndex → (m, params) => route
     // Each handler extracts params from the match and returns the route
-    const maxDelimiter = routeEntries[routeEntries.length - 1].delimiterGroupIndex
-    const handlers: (((m: RegExpExecArray, params: TProstoParamsType) => TProstoRoute<unknown, unknown>) | undefined)[] =
-        new Array(maxDelimiter + 1)
+    const maxDelimiter =
+        routeEntries[routeEntries.length - 1].delimiterGroupIndex
+    const handlers: (
+        | ((
+              m: RegExpExecArray,
+              params: TProstoParamsType,
+          ) => TProstoRoute<unknown, unknown>)
+        | undefined
+    )[] = new Array(maxDelimiter + 1)
 
     for (const entry of routeEntries) {
         let hBody = paramsFromMatch(entry.paramGroups)
@@ -345,7 +372,12 @@ export function compileBucketMatcher(
         const hFactory = new Function(
             'route',
             `return function(m, params) {\n${hBody}}`,
-        ) as (route: TProstoRoute<unknown, unknown>) => (m: RegExpExecArray, params: TProstoParamsType) => TProstoRoute<unknown, unknown>
+        ) as (
+            route: TProstoRoute<unknown, unknown>,
+        ) => (
+            m: RegExpExecArray,
+            params: TProstoParamsType,
+        ) => TProstoRoute<unknown, unknown>
         handlers[entry.delimiterGroupIndex] = hFactory(routes[entry.routeIndex])
     }
 
@@ -524,7 +556,7 @@ export function compileIndividualMatchers(
         const { regex: source, paramGroups } = generateFullMatchRegex(
             route.segments,
         )
-        const regex = new RegExp(`^${source}$`, ignoreCase ? 'i' : '')
+        const regex = new RegExp(`^${source}$`, ignoreCase ? 'is' : 's')
         const extractFn = new Function(
             'm',
             'params',
@@ -545,4 +577,3 @@ export function compileIndividualMatchers(
         return null
     }
 }
-

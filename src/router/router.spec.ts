@@ -951,3 +951,59 @@ describe('routes that differ only in the regex of a param', () => {
         expect(serve([path], '/f/a/b') ?? serve([path], '/f/./.')).toBe(path)
     })
 })
+
+describe('line breaks in the path', () => {
+    // An encoded line break is a character like any other: a wildcard that
+    // does not see it lets the request pass by the route.
+    const params = (path: string, url: string) => {
+        const router = new ProstoRouter({ silent: true })
+        router.get(path, () => path)
+        return router.lookup('GET', url)?.ctx.params
+    }
+    it.each(['%0A', '%0D', '%E2%80%A8', '%E2%80%A9'])('%s', (encoded) => {
+        const value = `a${decodeURIComponent(encoded)}b/c`
+        const url = `a${encoded}b/c`
+        expect(params('/s/*', `/s/${url}`)).toEqual({ '*': value })
+        expect(params('/s/*?', `/s/${url}`)).toEqual({ '*': value })
+        expect(params('/s/*(.*)', `/s/${url}`)).toEqual({ '*': value })
+        expect(params('/s/*/end', `/s/${url}/end`)).toEqual({ '*': value })
+        expect(params('*', `/${url}`)).toEqual({ '*': value })
+        expect(params('/:p', `/a${encoded}b`)).toEqual({
+            p: value.slice(0, -2),
+        })
+    })
+    it('a more specific route after it still gets its own path', () => {
+        const router = new ProstoRouter({ silent: true })
+        router.get('/s/*', () => 'any')
+        router.get('/s/private/*', () => 'private')
+        const found = router.lookup('GET', '/s/private/a%0Ab')
+        expect(found?.route.handlers[0](undefined)).toBe('private')
+    })
+})
+
+describe('getPath() without an optional value', () => {
+    it.each([
+        ['/o/:id?', {}, '/o'],
+        ['/o/:id?', { id: undefined }, '/o'],
+        ['/o/:id?', { id: 0 }, '/o/0'],
+        ['/o/:id?', { id: '' }, '/o/'],
+        ['/o/*?', {}, '/o'],
+        ['/:id?', {}, '/'],
+        ['/v/:a/:b?/:c?', { a: 1 }, '/v/1'],
+        ['/v/:a/:b?/:c?', { a: 1, b: 2 }, '/v/1/2'],
+        ['/v/:a/:b?/:c?', { a: 1, b: 2, c: 3 }, '/v/1/2/3'],
+        ['/r/:from-:to?', { from: 1 }, '/r/1'],
+        ['/r/:from-:to?', { from: 1, to: 2 }, '/r/1-2'],
+        ['/n/:n/:n?', { n: ['a'] }, '/n/a'],
+    ])('%s %o', (path, params, expected) => {
+        const router = new ProstoRouter({ silent: true })
+        const { getPath } = router.get(path, () => path)
+        expect(getPath(params as never)).toBe(expected)
+        // the route finds what it built
+        expect(router.lookup('GET', expected)).toBeDefined()
+    })
+    it('and without an argument', () => {
+        const router = new ProstoRouter({ silent: true })
+        expect(router.get('/o/:id?', () => 1).getPath()).toBe('/o')
+    })
+})

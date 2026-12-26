@@ -365,6 +365,10 @@ console.log(
 )
 // /api/user/John
 
+const { getPath: pageBuilder } = router.get('/api/list/:page?', () => 'ok')
+console.log(pageBuilder())
+// /api/list
+
 const { getPath: wildcardBuilder } = router.get('/static/*', () => 'ok')
 console.log(
     wildcardBuilder({
@@ -385,6 +389,8 @@ console.log(
 )
 // /api/asset/CJ/REV/443551
 ```
+
+A path builder does not encode: pass `encodeURIComponent(value)` if a value can contain a slash, a space or `?`. An optional value that is missing ends the path.
 
 ```ts
 // typescript example
