@@ -1,3 +1,12 @@
+## [0.3.10](https://github.com/prostojs/router/compare/v0.3.9...v0.3.10) (2026-12-26)
+
+
+### Bug Fixes
+
+* a wildcard matches line breaks; getPath() leaves out a missing optional value ([846b310](https://github.com/prostojs/router/commit/846b31009cc94e31b233d91ea78b06342ea4c7c3))
+
+
+
 ## [0.3.9](https://github.com/prostojs/router/compare/v0.3.8...v0.3.9) (2026-12-24)
 
 
